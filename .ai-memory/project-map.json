@@ -1,0 +1,35 @@
+{
+  "totalFiles": 6,
+  "files": [
+    {
+      "path": "src/cli.ts",
+      "name": "cli.ts",
+      "module": "root"
+    },
+    {
+      "path": "src/analyzer/index.ts",
+      "name": "index.ts",
+      "module": "analyzer"
+    },
+    {
+      "path": "src/config/index.ts",
+      "name": "index.ts",
+      "module": "config"
+    },
+    {
+      "path": "src/memory/index.ts",
+      "name": "index.ts",
+      "module": "memory"
+    },
+    {
+      "path": "src/scanner/index.ts",
+      "name": "index.ts",
+      "module": "scanner"
+    },
+    {
+      "path": "src/watcher/index.ts",
+      "name": "index.ts",
+      "module": "watcher"
+    }
+  ]
+}

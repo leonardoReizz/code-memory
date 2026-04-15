@@ -1,0 +1,32 @@
+{
+  "extensions": [
+    ".ts",
+    ".tsx",
+    ".js",
+    ".jsx"
+  ],
+  "ignore": [
+    "**/node_modules/**",
+    "**/dist/**",
+    "**/build/**",
+    "**/out/**",
+    "**/.output/**",
+    "**/.next/**",
+    "**/.nuxt/**",
+    "**/.svelte-kit/**",
+    "**/.astro/**",
+    "**/.ai-memory/**",
+    "**/.git/**",
+    "**/.cache/**",
+    "**/.turbo/**",
+    "**/.vercel/**",
+    "**/coverage/**",
+    "**/.nyc_output/**",
+    "**/*.lock",
+    "**/*.min.js",
+    "**/*.min.css",
+    "**/*.d.ts",
+    "**/*.map"
+  ],
+  "depth": 3
+}

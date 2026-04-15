@@ -1,0 +1,24 @@
+{
+  "name": "code-memory",
+  "version": "0.1.0",
+  "description": "AI-powered project memory - scan, summarize, and watch your codebase",
+  "type": "module",
+  "bin": {
+    "code-memory": "./src/cli.ts"
+  },
+  "scripts": {
+    "scan": "tsx src/cli.ts scan",
+    "watch": "tsx src/cli.ts watch",
+    "dev": "tsx src/cli.ts"
+  },
+  "dependencies": {
+    "chokidar": "^4.0.0",
+    "fast-glob": "^3.3.3",
+    "ts-morph": "^28.0.0",
+    "tsx": "^4.21.0",
+    "typescript": "^6.0.2"
+  },
+  "devDependencies": {
+    "@types/node": "^25.6.0"
+  }
+}

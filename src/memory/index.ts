@@ -1,0 +1,378 @@
+import fs from "fs/promises";
+import path from "path";
+import type { ScannedFile } from "../scanner/index.js";
+import type { AnalyzedModule } from "../analyzer/index.js";
+
+const MEMORY_DIR = ".ai-memory";
+
+export async function saveMemory(
+  root: string,
+  files: ScannedFile[],
+  modules?: Map<string, AnalyzedModule>
+) {
+  const memoryPath = path.join(root, MEMORY_DIR);
+  await fs.mkdir(memoryPath, { recursive: true });
+
+  // 1. Save project-map.json
+  await fs.writeFile(
+    path.join(memoryPath, "project-map.json"),
+    JSON.stringify({ totalFiles: files.length, files }, null, 2)
+  );
+
+  // 2. Generate summary per module
+  if (modules) {
+    for (const [moduleName, mod] of modules) {
+      const summary = generateRichSummary(mod);
+      const filePath = path.join(memoryPath, `${moduleName}.md`);
+      await fs.mkdir(path.dirname(filePath), { recursive: true });
+      await fs.writeFile(filePath, summary);
+    }
+  } else {
+    // Fallback: simple summaries (no analysis)
+    const grouped = groupByModule(files);
+    for (const [moduleName, moduleFiles] of Object.entries(grouped)) {
+      const summary = generateSimpleSummary(moduleName, moduleFiles);
+      const filePath = path.join(memoryPath, `${moduleName}.md`);
+      await fs.mkdir(path.dirname(filePath), { recursive: true });
+      await fs.writeFile(filePath, summary);
+    }
+  }
+
+  // 3. Generate dependency graph
+  if (modules) {
+    const graph = generateDependencyGraph(modules);
+    await fs.writeFile(path.join(memoryPath, "dependency-graph.md"), graph);
+  }
+
+  const totalModules = modules ? modules.size : Object.keys(groupByModule(files)).length;
+  return { totalFiles: files.length, totalModules };
+}
+
+export async function updateModule(root: string, allFiles: ScannedFile[], moduleName: string) {
+  const memoryPath = path.join(root, MEMORY_DIR);
+  const moduleFiles = allFiles.filter((f) => f.module === moduleName);
+
+  if (moduleFiles.length === 0) {
+    await fs.unlink(path.join(memoryPath, `${moduleName}.md`)).catch(() => {});
+    return;
+  }
+
+  // Simple summary for watcher updates (fast, no ts-morph)
+  const summary = generateSimpleSummary(moduleName, moduleFiles);
+  const filePath = path.join(memoryPath, `${moduleName}.md`);
+  await fs.mkdir(path.dirname(filePath), { recursive: true });
+  await fs.writeFile(filePath, summary);
+
+  await fs.writeFile(
+    path.join(memoryPath, "project-map.json"),
+    JSON.stringify({ totalFiles: allFiles.length, files: allFiles }, null, 2)
+  );
+}
+
+// --- Rich summary (with ts-morph analysis) ---
+
+function generateRichSummary(mod: AnalyzedModule): string {
+  const lines: string[] = [];
+
+  lines.push(`# ${capitalize(mod.name)} Module`);
+  lines.push("");
+
+  // Files
+  lines.push(`## Files (${mod.files.length})`);
+  for (const f of mod.files) {
+    lines.push(`- ${f.path}`);
+  }
+  lines.push("");
+
+  // Exports by kind
+  const functions = mod.exports.filter((e) => e.kind === "function");
+  const classes = mod.exports.filter((e) => e.kind === "class");
+  const interfaces = mod.exports.filter((e) => e.kind === "interface");
+  const types = mod.exports.filter((e) => e.kind === "type");
+  const enums = mod.exports.filter((e) => e.kind === "enum");
+  const variables = mod.exports.filter((e) => e.kind === "variable");
+
+  if (mod.exports.length > 0) {
+    lines.push("## Exports");
+    lines.push("");
+
+    if (functions.length > 0) {
+      lines.push("### Functions");
+      for (const fn of functions) {
+        lines.push(`- \`${fn.signature}\``);
+      }
+      lines.push("");
+    }
+
+    if (classes.length > 0) {
+      lines.push("### Classes");
+      for (const cls of classes) {
+        lines.push(`- \`${cls.signature}\``);
+      }
+      lines.push("");
+    }
+
+    if (interfaces.length > 0) {
+      lines.push("### Interfaces");
+      for (const iface of interfaces) {
+        lines.push(`- \`${iface.signature}\``);
+      }
+      lines.push("");
+    }
+
+    if (types.length > 0) {
+      lines.push("### Types");
+      for (const t of types) {
+        lines.push(`- \`${t.signature}\``);
+      }
+      lines.push("");
+    }
+
+    if (enums.length > 0) {
+      lines.push("### Enums");
+      for (const e of enums) {
+        lines.push(`- \`${e.signature}\``);
+      }
+      lines.push("");
+    }
+
+    if (variables.length > 0) {
+      lines.push("### Variables");
+      for (const v of variables) {
+        lines.push(`- \`${v.signature}\``);
+      }
+      lines.push("");
+    }
+  }
+
+  // Internal dependencies
+  if (mod.internalDeps.length > 0) {
+    lines.push("## Internal dependencies");
+    for (const dep of mod.internalDeps) {
+      lines.push(`- → ${dep}`);
+    }
+    lines.push("");
+  }
+
+  // External dependencies
+  if (mod.externalDeps.length > 0) {
+    lines.push("## External dependencies");
+    lines.push(mod.externalDeps.map((d) => `\`${d}\``).join(", "));
+    lines.push("");
+  }
+
+  lines.push("---");
+  lines.push("_Auto-generated by code-memory_");
+
+  return lines.join("\n") + "\n";
+}
+
+// --- Simple summary (fallback, no analysis) ---
+
+function generateSimpleSummary(moduleName: string, files: ScannedFile[]): string {
+  const fileList = files.map((f) => `- ${f.path}`).join("\n");
+  const responsibilities = inferResponsibilities(files);
+  const respList = responsibilities.map((r) => `- ${r}`).join("\n");
+
+  return `# ${capitalize(moduleName)} Module
+
+## Files (${files.length})
+${fileList}
+
+## Responsibilities
+${respList}
+
+---
+_Auto-generated by code-memory_
+`;
+}
+
+function inferResponsibilities(files: ScannedFile[]): string[] {
+  const responsibilities: string[] = [];
+  const names = files.map((f) => f.name.toLowerCase());
+
+  if (names.some((n) => n.includes("route") || n.includes("controller")))
+    responsibilities.push("HTTP routing / controllers");
+  if (names.some((n) => n.includes("service")))
+    responsibilities.push("Business logic / services");
+  if (names.some((n) => n.includes("model") || n.includes("schema") || n.includes("entity")))
+    responsibilities.push("Data models / schemas");
+  if (names.some((n) => n.includes("middleware")))
+    responsibilities.push("Middleware");
+  if (names.some((n) => n.includes("test") || n.includes("spec")))
+    responsibilities.push("Tests");
+  if (names.some((n) => n.includes("util") || n.includes("helper")))
+    responsibilities.push("Utilities / helpers");
+  if (names.some((n) => n.includes("hook")))
+    responsibilities.push("React hooks");
+  if (names.some((n) => n.includes("component") || n.includes("page")))
+    responsibilities.push("UI components / pages");
+  if (names.some((n) => n.includes("config")))
+    responsibilities.push("Configuration");
+  if (names.some((n) => n.includes("auth") || n.includes("login") || n.includes("jwt")))
+    responsibilities.push("Authentication / authorization");
+  if (names.some((n) => n.includes("db") || n.includes("database") || n.includes("migration")))
+    responsibilities.push("Database / migrations");
+  if (names.some((n) => n.includes("api")))
+    responsibilities.push("API integration");
+
+  if (responsibilities.length === 0) responsibilities.push("General module files");
+  return responsibilities;
+}
+
+function groupByModule(files: ScannedFile[]): Record<string, ScannedFile[]> {
+  const modules: Record<string, ScannedFile[]> = {};
+  for (const file of files) {
+    if (!modules[file.module]) modules[file.module] = [];
+    modules[file.module].push(file);
+  }
+  return modules;
+}
+
+function capitalize(str: string): string {
+  return str.charAt(0).toUpperCase() + str.slice(1);
+}
+
+// --- Dependency Graph ---
+
+function generateDependencyGraph(modules: Map<string, AnalyzedModule>): string {
+  const lines: string[] = [];
+
+  // Build reverse dependency map (who depends on me?)
+  const dependedBy = new Map<string, string[]>();
+  for (const [name, mod] of modules) {
+    for (const dep of mod.internalDeps) {
+      if (!dependedBy.has(dep)) dependedBy.set(dep, []);
+      dependedBy.get(dep)!.push(name);
+    }
+  }
+
+  lines.push("# Dependency Graph");
+  lines.push("");
+  lines.push("> Auto-generated by code-memory.");
+  lines.push("> Use this graph to understand the impact of changes between modules.");
+  lines.push("");
+
+  // --- Forward deps (module → dependencies) ---
+  lines.push("## Module → Depends on");
+  lines.push("");
+  for (const [name, mod] of [...modules].sort((a, b) => a[0].localeCompare(b[0]))) {
+    if (mod.internalDeps.length === 0) continue;
+    lines.push(`- **${name}** → ${mod.internalDeps.join(", ")}`);
+  }
+  lines.push("");
+
+  // --- Reverse deps (module ← depended by) ---
+  lines.push("## Module ← Used by");
+  lines.push("");
+  for (const [name, users] of [...dependedBy].sort((a, b) => a[0].localeCompare(b[0]))) {
+    lines.push(`- **${name}** ← ${users.join(", ")}`);
+  }
+  lines.push("");
+
+  // --- Impact analysis ---
+  lines.push("## Impact analysis");
+  lines.push("");
+  lines.push("Modules ordered by number of dependents (highest impact first):");
+  lines.push("");
+
+  const impactRanking = [...dependedBy.entries()]
+    .sort((a, b) => b[1].length - a[1].length);
+
+  if (impactRanking.length > 0) {
+    for (const [name, users] of impactRanking) {
+      const icon = users.length >= 3 ? "🔴" : users.length >= 2 ? "🟡" : "🟢";
+      lines.push(`${icon} **${name}** — ${users.length} dependent${users.length > 1 ? "s" : ""} (${users.join(", ")})`);
+    }
+  } else {
+    lines.push("No internal dependencies detected.");
+  }
+
+  lines.push("");
+
+  // --- Isolated modules ---
+  const isolated = [...modules.keys()].filter(
+    (name) => modules.get(name)!.internalDeps.length === 0 && !dependedBy.has(name)
+  );
+
+  if (isolated.length > 0) {
+    lines.push("## Isolated modules");
+    lines.push("");
+    lines.push("No internal dependencies (can be changed without impacting other modules):");
+    lines.push("");
+    for (const name of isolated.sort()) {
+      lines.push(`- ${name}`);
+    }
+    lines.push("");
+  }
+
+  lines.push("---");
+  lines.push("_Auto-generated by code-memory_");
+
+  return lines.join("\n") + "\n";
+}
+
+export interface TokenStats {
+  sourceChars: number;
+  memoryChars: number;
+  sourceTokensEstimate: number;
+  memoryTokensEstimate: number;
+  savingsPercent: number;
+}
+
+export async function measureTokenSavings(root: string, files: ScannedFile[]): Promise<TokenStats> {
+  // 1. Count real chars from all source files
+  let sourceChars = 0;
+  for (const file of files) {
+    try {
+      const content = await fs.readFile(path.join(root, file.path), "utf-8");
+      sourceChars += content.length;
+    } catch {
+      // skip unreadable files
+    }
+  }
+
+  // 2. Count real chars from .ai-memory/
+  let memoryChars = 0;
+  const memoryPath = path.join(root, MEMORY_DIR);
+  await walkDir(memoryPath, async (filePath) => {
+    try {
+      const content = await fs.readFile(filePath, "utf-8");
+      memoryChars += content.length;
+    } catch {
+      // skip
+    }
+  });
+
+  // ~4 chars per token (standard approximation for code)
+  const sourceTokens = Math.round(sourceChars / 4);
+  const memoryTokens = Math.round(memoryChars / 4);
+  const savings = sourceTokens > 0
+    ? Math.round(((sourceTokens - memoryTokens) / sourceTokens) * 100)
+    : 0;
+
+  return {
+    sourceChars,
+    memoryChars,
+    sourceTokensEstimate: sourceTokens,
+    memoryTokensEstimate: memoryTokens,
+    savingsPercent: Math.max(savings, 0),
+  };
+}
+
+async function walkDir(dir: string, callback: (filePath: string) => Promise<void>) {
+  let entries;
+  try {
+    entries = await fs.readdir(dir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      await walkDir(full, callback);
+    } else {
+      await callback(full);
+    }
+  }
+}
